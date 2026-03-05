@@ -1,6 +1,7 @@
 #include "player.h"
 #include "types.h"
 #include "upgrade.h"
+#include "utils.h"
 #include "raymath.h"
 #include <math.h>
 
@@ -84,11 +85,7 @@ void PlayerUpdate(Player *player, float dt, ProjectilePool *projectiles, Camera2
         if (player->regenTimer >= 1.0f)
         {
             player->regenTimer -= 1.0f;
-            player->health += player->regen;
-            if (player->health > player->maxHealth)
-            {
-                player->health = player->maxHealth;
-            }
+            player->health = ClampFloat(player->health + player->regen, 0.0f, player->maxHealth);
         }
     }
 
@@ -128,9 +125,12 @@ void PlayerUpdate(Player *player, float dt, ProjectilePool *projectiles, Camera2
         }
     }
 
+    // Cache gamepad availability for this frame
+    bool gamepadAvailable = IsGamepadAvailable(0);
+
     // Trigger dash on SPACE or gamepad button
     bool dashPressed = IsKeyPressed(KEY_SPACE);
-    if (IsGamepadAvailable(0) && IsGamepadButtonPressed(0, GAMEPAD_BUTTON_RIGHT_FACE_DOWN))
+    if (gamepadAvailable && IsGamepadButtonPressed(0, GAMEPAD_BUTTON_RIGHT_FACE_DOWN))
     {
         dashPressed = true;
     }
@@ -144,7 +144,7 @@ void PlayerUpdate(Player *player, float dt, ProjectilePool *projectiles, Camera2
     if (IsKeyDown(KEY_A) || IsKeyDown(KEY_LEFT)) input.x -= 1.0f;
     if (IsKeyDown(KEY_D) || IsKeyDown(KEY_RIGHT)) input.x += 1.0f;
 
-    if (IsGamepadAvailable(0))
+    if (gamepadAvailable)
     {
         float axisX = GetGamepadAxisMovement(0, GAMEPAD_AXIS_LEFT_X);
         float axisY = GetGamepadAxisMovement(0, GAMEPAD_AXIS_LEFT_Y);
@@ -239,11 +239,12 @@ void PlayerUpdate(Player *player, float dt, ProjectilePool *projectiles, Camera2
     Vector2 toMouse = Vector2Subtract(mouseWorldPos, player->pos);
     float toMouseLength = Vector2Length(toMouse);
 
-    if (IsGamepadAvailable(0))
+    if (gamepadAvailable)
     {
         float rightX = GetGamepadAxisMovement(0, GAMEPAD_AXIS_RIGHT_X);
         float rightY = GetGamepadAxisMovement(0, GAMEPAD_AXIS_RIGHT_Y);
-        float rightLen = sqrtf(rightX * rightX + rightY * rightY);
+        Vector2 rightStick = { rightX, rightY };
+        float rightLen = Vector2Length(rightStick);
         if (rightLen > 0.3f)
         {
             player->aimDir = (Vector2){ rightX / rightLen, rightY / rightLen };
@@ -265,6 +266,8 @@ void PlayerDraw(Player *player, Texture2D shipTexture)
 {
     if (!player->alive) return;
 
+    float velMagnitude = Vector2Length(player->vel);
+
     // Draw dash trail (more prominent when dashing)
     if (player->isDashing)
     {
@@ -279,7 +282,6 @@ void PlayerDraw(Player *player, Texture2D shipTexture)
     }
 
     // Draw trail (behind player) - subtle effect
-    float velMagnitude = Vector2Length(player->vel);
     if (velMagnitude > 50.0f)  // Only show trail when moving faster
     {
         for (int i = PLAYER_TRAIL_LENGTH - 1; i >= 0; i--)
@@ -307,15 +309,14 @@ void PlayerDraw(Player *player, Texture2D shipTexture)
             float rotation = atan2f(player->aimDir.y, player->aimDir.x) * RAD2DEG + 90.0f;
 
             // Draw engine thruster flames when moving
-            float velMag = Vector2Length(player->vel);
-            if (velMag > 20.0f)
+            if (velMagnitude > 20.0f)
             {
                 // Thruster position: opposite of aim direction (behind the ship)
                 float thrustAngleRad = atan2f(player->aimDir.y, player->aimDir.x) + PI;
                 float halfSize = size / 2.0f;
 
                 // Flickering flame length based on speed
-                float speedFactor = fminf(velMag / player->speed, 1.0f);
+                float speedFactor = fminf(velMagnitude / player->speed, 1.0f);
                 float flicker = 0.8f + 0.4f * sinf((float)GetTime() * 30.0f);
                 float flameLength = halfSize * (0.5f + speedFactor * 0.8f) * flicker;
                 float flameWidth = size * 0.18f;
@@ -368,8 +369,7 @@ void PlayerDraw(Player *player, Texture2D shipTexture)
             float radiusX = baseRadius;
             float radiusY = baseRadius;
 
-            float velLen = Vector2Length(player->vel);
-            if (velLen > 50.0f)
+            if (velMagnitude > 50.0f)
             {
                 float absVelX = fabsf(player->vel.x);
                 float absVelY = fabsf(player->vel.y);
@@ -422,12 +422,11 @@ void PlayerTakeDamage(Player *player, float damage)
     float actualDamage = damage - player->armor;
     if (actualDamage < 1.0f) actualDamage = 1.0f;  // Minimum 1 damage
 
-    player->health -= actualDamage;
+    player->health = ClampFloat(player->health - actualDamage, 0.0f, player->maxHealth);
     player->invincibilityTimer = 0.5f;
 
     if (player->health <= 0.0f)
     {
-        player->health = 0.0f;
         player->alive = false;
     }
 }
