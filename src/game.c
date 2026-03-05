@@ -658,6 +658,67 @@ static void UpdateGameCamera(GameData *game, float dt)
     }
 }
 
+// Shared camera for network co-op: tracks midpoint of both players with distance-based zoom
+static void UpdateSharedCamera(GameData *game, float dt)
+{
+    Player *p1 = CoopGetPlayer(&game->coop, 0);
+    Player *p2 = CoopGetPlayer(&game->coop, 1);
+
+    // Determine target position (midpoint of alive players)
+    Vector2 targetPos;
+    if (p1 && p1->alive && p2 && p2->alive)
+    {
+        targetPos = (Vector2){
+            (p1->pos.x + p2->pos.x) * 0.5f,
+            (p1->pos.y + p2->pos.y) * 0.5f
+        };
+    }
+    else if (p1 && p1->alive)
+    {
+        targetPos = p1->pos;
+    }
+    else if (p2 && p2->alive)
+    {
+        targetPos = p2->pos;
+    }
+    else
+    {
+        targetPos = game->camera.target;  // Keep current if both dead
+    }
+
+    // Smooth camera follow
+    game->camera.target = Vector2Lerp(game->camera.target, targetPos, CAMERA_LERP_SPEED * dt);
+
+    // Distance-based zoom: 1.0x when close, 0.5x at MAX_PLAYER_SEPARATION
+    float targetZoom = 1.0f;
+    if (p1 && p1->alive && p2 && p2->alive)
+    {
+        float dist = Vector2Distance(p1->pos, p2->pos);
+        float t = dist / MAX_PLAYER_SEPARATION;
+        if (t > 1.0f) t = 1.0f;
+        targetZoom = 1.0f - t * 0.5f;  // 1.0 → 0.5
+    }
+
+    // Smooth zoom with lerp
+    game->camera.zoom += (targetZoom - game->camera.zoom) * CAMERA_LERP_SPEED * dt;
+    if (game->camera.zoom < 0.5f) game->camera.zoom = 0.5f;
+    if (game->camera.zoom > 1.0f) game->camera.zoom = 1.0f;
+
+    // Screen shake (same as solo)
+    if (game->shakeDuration > 0.0f)
+    {
+        game->shakeDuration -= dt;
+        float shakeFactor = game->shakeDuration > 0.0f ? game->shakeDuration / 0.25f : 0.0f;
+        float offsetX = ((float)(rand() % 100) / 100.0f - 0.5f) * 2.0f * game->shakeIntensity * shakeFactor;
+        float offsetY = ((float)(rand() % 100) / 100.0f - 0.5f) * 2.0f * game->shakeIntensity * shakeFactor;
+        game->camera.offset = (Vector2){ SCREEN_WIDTH / 2.0f + offsetX, SCREEN_HEIGHT / 2.0f + offsetY };
+    }
+    else
+    {
+        game->camera.offset = (Vector2){ SCREEN_WIDTH / 2.0f, SCREEN_HEIGHT / 2.0f };
+    }
+}
+
 void TriggerScreenShake(GameData *game, float intensity, float duration)
 {
     // Check if screen shake is enabled in settings
@@ -1247,7 +1308,8 @@ void GameUpdate(GameData *game, float dt)
                 if (game->gameMode == GAME_MODE_COOP)
                 {
                     CoopInitPlayers(&game->coop, game->selectedCharacter, game->selectedCharacterP2);
-                    CoopInitCameras(&game->coop);
+                    if (!game->isNetworkCoop)
+                        CoopInitCameras(&game->coop);
 
                     // Network co-op: set P2 to network input
                     if (game->isNetworkCoop)
@@ -1381,7 +1443,10 @@ void GameUpdate(GameData *game, float dt)
                 // Update all co-op players
                 CoopUpdateInput(&game->coop, scaledDt, &game->projectiles,
                                game->isNetworkCoop ? &game->network : NULL);
-                CoopUpdateCameras(&game->coop, scaledDt);
+                if (game->isNetworkCoop)
+                    UpdateSharedCamera(game, scaledDt);
+                else
+                    CoopUpdateCameras(&game->coop, scaledDt);
                 CoopUpdateRevive(&game->coop, scaledDt);
 
                 // Network co-op: handle P2 mid-game join and state updates
@@ -2610,7 +2675,148 @@ static void DrawSceneToTexture(GameData *game)
             }
 
             case STATE_PLAYING:
-                if (game->gameMode == GAME_MODE_COOP)
+                if (game->gameMode == GAME_MODE_COOP && game->isNetworkCoop)
+                {
+                    // Network co-op: single shared camera, full screen
+                    BeginMode2D(game->camera);
+                        DrawGameWorld(game);
+                    EndMode2D();
+
+                    // Partner arrows (off-screen indicators)
+                    for (int i = 0; i < game->coop.playerCount; i++)
+                    {
+                        int partnerIndex = (i == 0) ? 1 : 0;
+                        Player *partner = CoopGetPlayer(&game->coop, partnerIndex);
+                        if (!partner) continue;
+                        if (!partner->alive && !game->coop.players[partnerIndex].revive.needsRevive) continue;
+
+                        Vector2 partnerPos = game->coop.players[partnerIndex].revive.needsRevive
+                            ? game->coop.players[partnerIndex].revive.deathPos
+                            : partner->pos;
+                        Vector2 screenPos = GetWorldToScreen2D(partnerPos, game->camera);
+
+                        float margin = 50.0f;
+                        bool offScreen = screenPos.x < margin || screenPos.x > SCREEN_WIDTH - margin ||
+                                         screenPos.y < margin || screenPos.y > SCREEN_HEIGHT - margin;
+                        if (!offScreen) continue;
+
+                        Vector2 center = { SCREEN_WIDTH / 2.0f, SCREEN_HEIGHT / 2.0f };
+                        Vector2 dir = Vector2Normalize(Vector2Subtract(screenPos, center));
+                        float arrowDist = fminf(SCREEN_WIDTH / 2.0f - 40.0f, SCREEN_HEIGHT / 2.0f - 40.0f);
+                        Vector2 arrowPos = Vector2Add(center, Vector2Scale(dir, arrowDist));
+                        arrowPos.x = fmaxf(30.0f, fminf(SCREEN_WIDTH - 30.0f, arrowPos.x));
+                        arrowPos.y = fmaxf(30.0f, fminf(SCREEN_HEIGHT - 30.0f, arrowPos.y));
+
+                        Color arrowColor = (partnerIndex == 0) ? NEON_CYAN : NEON_GREEN;
+                        if (game->coop.players[partnerIndex].revive.needsRevive) arrowColor = NEON_RED;
+
+                        float angle = atan2f(dir.y, dir.x);
+                        float arrowSize = 15.0f;
+                        Vector2 tip = Vector2Add(arrowPos, Vector2Scale(dir, arrowSize));
+                        Vector2 left = Vector2Add(arrowPos, (Vector2){ cosf(angle + 2.5f) * arrowSize * 0.7f, sinf(angle + 2.5f) * arrowSize * 0.7f });
+                        Vector2 right = Vector2Add(arrowPos, (Vector2){ cosf(angle - 2.5f) * arrowSize * 0.7f, sinf(angle - 2.5f) * arrowSize * 0.7f });
+                        DrawTriangle(tip, left, right, arrowColor);
+
+                        float dist = Vector2Distance(game->coop.players[i].player.pos, partnerPos);
+                        int meters = (int)(dist / 100.0f);
+                        const char *distText = TextFormat("%dm", meters);
+                        DrawText(distText, (int)(arrowPos.x - MeasureText(distText, 12)/2), (int)(arrowPos.y + 15), 12, arrowColor);
+                    }
+
+                    // Draw HUD for both players
+                    for (int i = 0; i < game->coop.playerCount; i++)
+                    {
+                        Player *p = CoopGetPlayer(&game->coop, i);
+                        if (!p) continue;
+
+                        int barWidth = 150;
+                        int barHeight = 16;
+                        int barY = 10;
+                        int barX = (i == 0) ? 10 : (SCREEN_WIDTH - barWidth - 40);
+
+                        float healthRatio = p->health / p->maxHealth;
+                        DrawRectangle(barX, barY, barWidth, barHeight, (Color){ 50, 30, 30, 200 });
+                        DrawRectangle(barX, barY, (int)(barWidth * healthRatio), barHeight,
+                            healthRatio > 0.5f ? NEON_GREEN : (healthRatio > 0.25f ? NEON_YELLOW : NEON_RED));
+                        DrawRectangleLinesEx((Rectangle){ (float)barX, (float)barY, (float)barWidth, (float)barHeight }, 1.0f, NEON_WHITE);
+
+                        const char *playerLabel = (i == 0) ? "P1" : "P2";
+                        int labelX = (i == 0) ? (barX + barWidth + 10) : (barX - 30);
+                        DrawText(playerLabel, labelX, barY, 16, (i == 0) ? NEON_CYAN : NEON_GREEN);
+
+                        const char *dashText = (p->dashCooldown <= 0.0f) ? "DASH: READY" : "DASH: ...";
+                        DrawText(dashText, barX, barY + 22, 12, (p->dashCooldown <= 0.0f) ? NEON_GREEN : GRAY);
+
+                        const char *weaponName = WeaponGetName(p->weapon.type);
+                        Color weaponColor = WeaponGetColor(p->weapon.type);
+                        DrawText(weaponName, barX, barY + 38, 12, weaponColor);
+                    }
+
+                    // Shared HUD (score, time, XP bar - same as split-screen co-op)
+                    int hudPanelWidth = 200;
+                    int hudPanelHeight = 70;
+                    int hudPanelX = SCREEN_WIDTH / 2 - hudPanelWidth / 2;
+                    int hudPanelY = 8;
+                    DrawRectangle(hudPanelX, hudPanelY, hudPanelWidth, hudPanelHeight, (Color){ 0, 0, 0, 180 });
+                    DrawRectangleLinesEx((Rectangle){ (float)hudPanelX, (float)hudPanelY, (float)hudPanelWidth, (float)hudPanelHeight }, 1.0f, (Color){ 100, 50, 150, 200 });
+
+                    const char *scoreText = TextFormat("SCORE: %d", game->score);
+                    DrawText(scoreText, SCREEN_WIDTH / 2 - MeasureText(scoreText, 20) / 2, hudPanelY + 8, 20, NEON_YELLOW);
+                    int minutes = (int)game->gameTime / 60;
+                    int seconds = (int)game->gameTime % 60;
+                    const char *timeText = TextFormat("%d:%02d", minutes, seconds);
+                    DrawText(timeText, SCREEN_WIDTH / 2 - MeasureText(timeText, 18) / 2, hudPanelY + 32, 18, NEON_CYAN);
+                    const char *killText = TextFormat("KILLS: %d", game->killCount);
+                    DrawText(killText, SCREEN_WIDTH / 2 - MeasureText(killText, 16) / 2, hudPanelY + 52, 16, NEON_ORANGE);
+
+                    // XP bar
+                    int xpBarWidth = 300;
+                    int xpBarX = SCREEN_WIDTH / 2 - xpBarWidth / 2;
+                    int xpBarY = SCREEN_HEIGHT - 40;
+                    float xpRatio = (float)game->coop.sharedXP / (float)game->coop.sharedXPToNextLevel;
+                    DrawRectangle(xpBarX, xpBarY, xpBarWidth, 12, (Color){ 30, 30, 50, 200 });
+                    DrawRectangle(xpBarX, xpBarY, (int)(xpBarWidth * xpRatio), 12, NEON_CYAN);
+                    DrawRectangleLinesEx((Rectangle){ (float)xpBarX, (float)xpBarY, (float)xpBarWidth, 12.0f }, 1.0f, NEON_WHITE);
+                    const char *levelText = TextFormat("LV %d", game->coop.sharedLevel);
+                    DrawText(levelText, SCREEN_WIDTH / 2 - MeasureText(levelText, 20) / 2, SCREEN_HEIGHT - 65, 20, NEON_YELLOW);
+
+                    // P2 connection status indicator
+                    if (!NetworkIsP2Connected(&game->network))
+                    {
+                        const char *dcText = NetworkIsP2Active(&game->network) ? "P2 RECONNECTING..." : "P2 DISCONNECTED";
+                        Color dcColor = NetworkIsP2Active(&game->network) ? NEON_YELLOW : NEON_RED;
+                        DrawText(dcText, SCREEN_WIDTH / 2 - MeasureText(dcText, 16) / 2, SCREEN_HEIGHT - 80, 16, dcColor);
+                    }
+
+                    // Boss warning
+                    if (game->bossWarningActive)
+                    {
+                        float flash = (sinf((float)GetTime() * 10.0f) + 1.0f) * 0.5f;
+                        unsigned char alpha = (unsigned char)(150 + 105 * flash);
+                        Color warningColor = (Color){ 255, 50, 50, alpha };
+                        const char *warningText = "!! BOSS INCOMING !!";
+                        int textWidth = MeasureText(warningText, 30);
+                        DrawText(warningText, SCREEN_WIDTH / 2 - textWidth / 2, SCREEN_HEIGHT / 3, 30, warningColor);
+                    }
+
+                    // Boss health bar
+                    Enemy *boss = EnemyPoolGetBoss(&game->enemies);
+                    if (boss)
+                    {
+                        int bossBarWidth = 300;
+                        int bossBarHeight = 16;
+                        int bossBarX = SCREEN_WIDTH / 2 - bossBarWidth / 2;
+                        int bossBarY = hudPanelY + hudPanelHeight + 8;
+                        float bossHealthPercent = boss->health / boss->maxHealth;
+                        DrawRectangle(bossBarX - 3, bossBarY - 3, bossBarWidth + 6, bossBarHeight + 6, (Color){ 0, 0, 0, 200 });
+                        DrawRectangle(bossBarX, bossBarY, bossBarWidth, bossBarHeight, (Color){ 80, 20, 80, 255 });
+                        DrawRectangle(bossBarX, bossBarY, (int)(bossBarWidth * bossHealthPercent), bossBarHeight, (Color){ 200, 50, 200, 255 });
+                        DrawRectangleLines(bossBarX, bossBarY, bossBarWidth, bossBarHeight, (Color){ 255, 100, 255, 255 });
+                        const char *bossLabel = TextFormat("BOSS #%d", game->bossCount);
+                        DrawText(bossLabel, SCREEN_WIDTH / 2 - MeasureText(bossLabel, 14) / 2, bossBarY + bossBarHeight + 3, 14, (Color){ 255, 100, 255, 255 });
+                    }
+                }
+                else if (game->gameMode == GAME_MODE_COOP)
                 {
                     // Split-screen rendering for co-op
                     int vpWidth = VIEWPORT_WIDTH;
