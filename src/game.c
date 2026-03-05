@@ -1249,6 +1249,19 @@ void GameUpdate(GameData *game, float dt)
                     CoopInitPlayers(&game->coop, game->selectedCharacter, game->selectedCharacterP2);
                     CoopInitCameras(&game->coop);
 
+                    // Network co-op: set P2 to network input
+                    if (game->isNetworkCoop)
+                    {
+                        game->coop.players[1].inputDevice = INPUT_NETWORK;
+
+                        // If P2 not connected yet, mark as not alive (will join mid-game)
+                        if (!NetworkIsP2Connected(&game->network))
+                        {
+                            Player *p2 = CoopGetPlayer(&game->coop, 1);
+                            if (p2) p2->alive = false;
+                        }
+                    }
+
                     // Apply meta bonuses to co-op players
                     for (int i = 0; i < game->coop.playerCount; i++)
                     {
@@ -1366,9 +1379,62 @@ void GameUpdate(GameData *game, float dt)
             if (game->gameMode == GAME_MODE_COOP)
             {
                 // Update all co-op players
-                CoopUpdateInput(&game->coop, scaledDt, &game->projectiles);
+                CoopUpdateInput(&game->coop, scaledDt, &game->projectiles,
+                               game->isNetworkCoop ? &game->network : NULL);
                 CoopUpdateCameras(&game->coop, scaledDt);
                 CoopUpdateRevive(&game->coop, scaledDt);
+
+                // Network co-op: handle P2 mid-game join and state updates
+                if (game->isNetworkCoop)
+                {
+                    // Mid-game join: P2 connected but not yet spawned
+                    Player *p2 = CoopGetPlayer(&game->coop, 1);
+                    if (p2 && NetworkIsP2Connected(&game->network) && !p2->alive &&
+                        !game->coop.players[1].revive.needsRevive)
+                    {
+                        // Spawn P2 at P1's position
+                        Player *p1 = CoopGetPlayer(&game->coop, 0);
+                        if (p1)
+                        {
+                            PlayerInitWithCharacter(p2, CHARACTER_VANGUARD);
+                            p2->pos = p1->pos;
+                            p2->alive = true;
+                            p2->primaryColor = NEON_GREEN;
+                            p2->secondaryColor = NEON_YELLOW;
+                            p2->invincibilityTimer = 2.0f;
+                            game->coop.players[1].inputDevice = INPUT_NETWORK;
+                            game->coop.players[1].revive.needsRevive = false;
+
+                            // Apply meta bonuses
+                            p2->speed *= UnlocksGetSpeedBonus(&game->unlocks);
+                            p2->maxHealth += UnlocksGetHealthBonus(&game->unlocks);
+                            p2->health = p2->maxHealth;
+                            p2->weapon.damage *= UnlocksGetDamageBonus(&game->unlocks);
+                            p2->xpMultiplier *= UnlocksGetXPBonus(&game->unlocks);
+                            p2->magnetRadius *= UnlocksGetMagnetBonus(&game->unlocks);
+                        }
+                    }
+
+                    // Handle P2 disconnect grace period expiry
+                    if (game->network.p2State == P2_DISCONNECTED && p2 && p2->alive)
+                    {
+                        // Grace period expired, clear P2
+                        p2->alive = false;
+                        game->coop.players[1].revive.needsRevive = false;
+                    }
+
+                    // Send state updates at 10Hz
+                    if (game->network.stateSendTimer >= NETWORK_STATE_SEND_INTERVAL)
+                    {
+                        game->network.stateSendTimer = 0.0f;
+                        Player *np2 = CoopGetPlayer(&game->coop, 1);
+                        const char *weaponName = np2 ? WeaponGetName(np2->weapon.type) : "None";
+                        int hp = np2 ? (int)np2->health : 0;
+                        int maxHp = np2 ? (int)np2->maxHealth : 100;
+                        bool needsRevive = np2 ? game->coop.players[1].revive.needsRevive : false;
+                        NetworkSendState(&game->network, weaponName, hp, maxHp, "playing", needsRevive);
+                    }
+                }
 
                 // Use first alive player as primary target for enemy pathfinding
                 primaryPlayerPos = CoopGetNearestPlayerPos(&game->coop, (Vector2){ SCREEN_WIDTH/2.0f, SCREEN_HEIGHT/2.0f });
@@ -1752,8 +1818,21 @@ void GameUpdate(GameData *game, float dt)
         }
 
         case STATE_PAUSED:
-            // Keep network alive during pause
-            if (game->isNetworkCoop) NetworkPoll(&game->network);
+            // Keep network alive during pause and send state
+            if (game->isNetworkCoop)
+            {
+                NetworkPoll(&game->network);
+                NetworkUpdateGrace(&game->network, dt);
+                if (game->network.stateSendTimer >= NETWORK_STATE_SEND_INTERVAL)
+                {
+                    game->network.stateSendTimer = 0.0f;
+                    Player *p2 = CoopGetPlayer(&game->coop, 1);
+                    NetworkSendState(&game->network,
+                        p2 ? WeaponGetName(p2->weapon.type) : "None",
+                        p2 ? (int)p2->health : 0, p2 ? (int)p2->maxHealth : 100,
+                        "paused", false);
+                }
+            }
 
             if (IsKeyPressed(KEY_ESCAPE))
             {
@@ -1774,6 +1853,12 @@ void GameUpdate(GameData *game, float dt)
             break;
 
         case STATE_LEVELUP:
+            // Keep network alive during levelup
+            if (game->isNetworkCoop)
+            {
+                NetworkPoll(&game->network);
+                NetworkSendState(&game->network, "...", 0, 100, "levelup", false);
+            }
             if (IsKeyPressed(KEY_ONE) || IsKeyPressed(KEY_KP_1))
             {
                 ApplyUpgrade(game->upgradeOptions[0], &game->player);
