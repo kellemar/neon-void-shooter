@@ -1,4 +1,5 @@
 #include "coop.h"
+#include "network.h"
 #include "types.h"
 #include "projectile.h"
 #include "raymath.h"
@@ -246,7 +247,66 @@ static void UpdateGamepadInput(Player *player, int gamepadId, float dt)
     }
 }
 
-void CoopUpdatePlayerInput(CoopPlayer *cp, float dt, ProjectilePool *projectiles, Camera2D camera)
+// Network input handler
+static void UpdateNetworkInput(Player *player, float dt, NetworkState *net)
+{
+    if (!net || !NetworkIsP2Connected(net)) return;
+
+    NetworkInput input = NetworkGetInput(net);
+
+    // Movement
+    Vector2 moveDir = { input.moveX, input.moveY };
+    float moveLen = Vector2Length(moveDir);
+    if (moveLen > 0.0f)
+    {
+        moveDir = Vector2Scale(moveDir, 1.0f / moveLen);
+    }
+    player->vel = Vector2Scale(moveDir, player->speed);
+    player->pos = Vector2Add(player->pos, Vector2Scale(player->vel, dt));
+
+    // Aim (with "aim at rest" - retain last direction)
+    Vector2 aimDir = { input.aimX, input.aimY };
+    float aimLen = Vector2Length(aimDir);
+    if (aimLen > 0.2f)  // Deadzone
+    {
+        player->aimDir = Vector2Scale(aimDir, 1.0f / aimLen);
+        net->lastAimDir = player->aimDir;
+    }
+    else
+    {
+        // Keep last aim direction (auto-fire continues in that direction)
+        player->aimDir = net->lastAimDir;
+    }
+
+    // Dash (edge-triggered: only on button press, not hold)
+    bool dashPressed = (input.buttons & BTN_DASH) && !(net->prevButtons & BTN_DASH);
+    if (dashPressed && player->dashCooldown <= 0.0f)
+    {
+        player->isDashing = true;
+        player->dashTimer = 0.15f;
+        player->dashCooldown = 1.5f;
+        if (moveLen > 0.0f)
+        {
+            player->dashDir = moveDir;
+        }
+        else
+        {
+            player->dashDir = player->aimDir;
+        }
+        player->invincibilityTimer = 0.2f;
+    }
+
+    // Weapon switch (edge-triggered)
+    bool weapPrev = (input.buttons & BTN_WEAPON_PREV) && !(net->prevButtons & BTN_WEAPON_PREV);
+    bool weapNext = (input.buttons & BTN_WEAPON_NEXT) && !(net->prevButtons & BTN_WEAPON_NEXT);
+    if (weapPrev) PlayerCycleWeapon(player, -1);
+    if (weapNext) PlayerCycleWeapon(player, 1);
+
+    // Update previous buttons for next frame
+    net->prevButtons = input.buttons;
+}
+
+void CoopUpdatePlayerInput(CoopPlayer *cp, float dt, ProjectilePool *projectiles, Camera2D camera, NetworkState *net)
 {
     Player *player = &cp->player;
 
@@ -305,6 +365,10 @@ void CoopUpdatePlayerInput(CoopPlayer *cp, float dt, ProjectilePool *projectiles
         case INPUT_GAMEPAD_1:
             UpdateGamepadInput(player, 1, dt);
             break;
+
+        case INPUT_NETWORK:
+            UpdateNetworkInput(player, dt, net);
+            break;
     }
 
     // Auto-fire for all players
@@ -329,11 +393,11 @@ void CoopUpdatePlayerInput(CoopPlayer *cp, float dt, ProjectilePool *projectiles
     }
 }
 
-void CoopUpdateInput(CoopState *coop, float dt, ProjectilePool *projectiles)
+void CoopUpdateInput(CoopState *coop, float dt, ProjectilePool *projectiles, NetworkState *net)
 {
     for (int i = 0; i < coop->playerCount; i++)
     {
-        CoopUpdatePlayerInput(&coop->players[i], dt, projectiles, coop->cameras[i].cam);
+        CoopUpdatePlayerInput(&coop->players[i], dt, projectiles, coop->cameras[i].cam, net);
     }
 }
 

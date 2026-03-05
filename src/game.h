@@ -13,6 +13,7 @@
 #include "character.h"
 #include "achievement.h"
 #include "coop.h"
+#include "network.h"
 #include <stdbool.h>
 
 typedef enum GameState {
@@ -21,6 +22,7 @@ typedef enum GameState {
     STATE_SETTINGS,        // Settings menu
     STATE_LEADERBOARD,     // High scores display
     STATE_ACHIEVEMENTS,    // Achievements display
+    STATE_NETWORK_LOBBY,   // Network co-op lobby (show IP, wait for P2)
     STATE_CHARACTER_SELECT,// Character selection screen (P1)
     STATE_CHARACTER_SELECT_P2, // Character selection screen (P2 in co-op)
     STATE_STARTING,        // "Get Ready" transition screen
@@ -111,7 +113,10 @@ typedef struct GameData {
     // Co-op mode
     GameMode gameMode;                     // Solo or Co-op
     CoopState coop;                        // Co-op state (players, cameras, etc.)
-    int modeSelection;                     // 0 = 1 Player, 1 = 2 Players in mode select
+    int modeSelection;                     // 0 = 1 Player, 1 = 2 Players, 2 = Network Co-op
+    // Network co-op
+    bool isNetworkCoop;                    // True when in network co-op mode
+    NetworkState network;                  // Network server state
 } GameData;
 
 void GameInit(GameData *game);

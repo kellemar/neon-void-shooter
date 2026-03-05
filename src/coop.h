@@ -28,7 +28,8 @@ typedef enum InputDevice {
     INPUT_KEYBOARD_P1,      // WASD + Mouse
     INPUT_KEYBOARD_P2,      // Arrow keys + IJKL
     INPUT_GAMEPAD_0,        // First gamepad
-    INPUT_GAMEPAD_1         // Second gamepad
+    INPUT_GAMEPAD_1,        // Second gamepad
+    INPUT_NETWORK           // Phone controller via WebSocket
 } InputDevice;
 
 // Revive state for dead players
@@ -89,8 +90,9 @@ int CoopGetAlivePlayerCount(CoopState *coop);
 bool CoopIsPlayerAlive(CoopState *coop, int index);
 
 // Input handling
-void CoopUpdateInput(CoopState *coop, float dt, struct ProjectilePool *projectiles);
-void CoopUpdatePlayerInput(CoopPlayer *cp, float dt, struct ProjectilePool *projectiles, Camera2D camera);
+struct NetworkState;  // Forward declare
+void CoopUpdateInput(CoopState *coop, float dt, struct ProjectilePool *projectiles, struct NetworkState *net);
+void CoopUpdatePlayerInput(CoopPlayer *cp, float dt, struct ProjectilePool *projectiles, Camera2D camera, struct NetworkState *net);
 
 // Camera management
 void CoopInitCameras(CoopState *coop);
