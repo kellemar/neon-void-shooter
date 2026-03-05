@@ -1,0 +1,48 @@
+#ifndef CONTROLLER_H
+#define CONTROLLER_H
+
+// Placeholder controller page - full implementation in Phase 3
+const char *CONTROLLER_HTML =
+    "<!DOCTYPE html>"
+    "<html><head>"
+    "<meta charset=\"utf-8\">"
+    "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1, user-scalable=no\">"
+    "<title>NEON VOID Controller</title>"
+    "<style>"
+    "body{margin:0;background:#0a0a0f;color:#32ffff;font-family:monospace;"
+    "display:flex;justify-content:center;align-items:center;height:100vh;"
+    "text-align:center;touch-action:none;}"
+    "h1{font-size:2em;text-shadow:0 0 20px #32ffff;}"
+    "p{color:#ff32ff;font-size:1.2em;}"
+    ".dot{display:inline-block;width:12px;height:12px;border-radius:50%;"
+    "background:#ff3232;margin-right:8px;}"
+    ".dot.connected{background:#32ff64;}"
+    "</style>"
+    "</head><body>"
+    "<div>"
+    "<h1>NEON VOID</h1>"
+    "<p><span class=\"dot\" id=\"status\"></span>Connecting...</p>"
+    "<p id=\"msg\">Controller loading...</p>"
+    "</div>"
+    "<script>"
+    "var ws;"
+    "function connect(){"
+    "var loc=window.location;"
+    "ws=new WebSocket('ws://'+loc.host+'/ws');"
+    "ws.binaryType='arraybuffer';"
+    "ws.onopen=function(){"
+    "document.getElementById('status').className='dot connected';"
+    "document.getElementById('msg').textContent='Connected! Full controller coming soon.';"
+    "};"
+    "ws.onclose=function(){document.getElementById('status').className='dot';"
+    "document.getElementById('msg').textContent='Disconnected. Reconnecting...';"
+    "setTimeout(connect,1000);};"
+    "ws.onmessage=function(e){if(typeof e.data==='string'){"
+    "try{var d=JSON.parse(e.data);if(d.t==='welcome'){"
+    "localStorage.setItem('nv_token',d.token);}}catch(ex){}};};"
+    "}"
+    "connect();"
+    "</script>"
+    "</body></html>";
+
+#endif

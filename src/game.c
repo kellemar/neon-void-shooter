@@ -903,33 +903,91 @@ void GameUpdate(GameData *game, float dt)
                 IntroMusicStart();
             }
 
-            // Navigate with up/down or W/S
+            // Navigate with up/down or W/S (3 options: Solo, Local Co-op, Network Co-op)
             if (IsKeyPressed(KEY_UP) || IsKeyPressed(KEY_W))
             {
-                game->modeSelection = 0;  // 1 Player
+                game->modeSelection--;
+                if (game->modeSelection < 0) game->modeSelection = 2;
             }
             if (IsKeyPressed(KEY_DOWN) || IsKeyPressed(KEY_S))
             {
-                game->modeSelection = 1;  // 2 Players
+                game->modeSelection++;
+                if (game->modeSelection > 2) game->modeSelection = 0;
             }
 
             if (IsKeyPressed(KEY_ENTER))
             {
-                // Set game mode based on selection
-                game->gameMode = (game->modeSelection == 0) ? GAME_MODE_SOLO : GAME_MODE_COOP;
+                if (game->modeSelection == 2)
+                {
+                    // Network Co-op
+                    game->gameMode = GAME_MODE_COOP;
+                    game->isNetworkCoop = true;
+                    CoopStateInit(&game->coop, game->gameMode);
 
-                // Initialize co-op state
-                CoopStateInit(&game->coop, game->gameMode);
+                    // Start network server and go to lobby
+                    if (NetworkInit(&game->network))
+                    {
+                        game->state = STATE_NETWORK_LOBBY;
+                    }
+                    // If server fails, stay on mode select (user sees no change)
+                }
+                else
+                {
+                    // Solo or Local Co-op
+                    game->gameMode = (game->modeSelection == 0) ? GAME_MODE_SOLO : GAME_MODE_COOP;
+                    game->isNetworkCoop = false;
 
-                // Go to character select for P1
-                game->characterSelection = game->selectedCharacter;
-                game->state = STATE_CHARACTER_SELECT;
+                    // Initialize co-op state
+                    CoopStateInit(&game->coop, game->gameMode);
+
+                    // Go to character select for P1
+                    game->characterSelection = game->selectedCharacter;
+                    game->state = STATE_CHARACTER_SELECT;
+                }
             }
             if (IsKeyPressed(KEY_ESCAPE))
             {
                 game->state = STATE_MENU;
             }
             break;
+
+        case STATE_NETWORK_LOBBY:
+        {
+            // Keep starfield and music
+            if (!menuStarsInit) InitMenuStars();
+            UpdateMenuStars(dt);
+            IntroMusicUpdate();
+            if (!IsIntroMusicPlaying()) IntroMusicStart();
+
+            // Poll network server
+            NetworkPoll(&game->network);
+            NetworkUpdateGrace(&game->network, dt);
+
+            // Generate QR code if not done
+            if (!game->network.qrGenerated)
+            {
+                NetworkGenerateQR(&game->network);
+            }
+
+            // ESC = cancel, shut down server, back to mode select
+            if (IsKeyPressed(KEY_ESCAPE))
+            {
+                NetworkShutdown(&game->network);
+                game->isNetworkCoop = false;
+                game->state = STATE_MODE_SELECT;
+            }
+
+            // ENTER = proceed to character select (P1 only, P2 is auto-VANGUARD)
+            if (IsKeyPressed(KEY_ENTER))
+            {
+                // Set P2 input device to network
+                game->coop.players[1].inputDevice = INPUT_NETWORK;
+                game->selectedCharacterP2 = CHARACTER_VANGUARD;
+                game->characterSelection = game->selectedCharacter;
+                game->state = STATE_CHARACTER_SELECT;
+            }
+            break;
+        }
 
         case STATE_LEADERBOARD:
             // Initialize and update starfield (shared with menu)
@@ -1011,11 +1069,19 @@ void GameUpdate(GameData *game, float dt)
                 {
                     game->selectedCharacter = selected;
 
-                    if (game->gameMode == GAME_MODE_COOP)
+                    if (game->gameMode == GAME_MODE_COOP && !game->isNetworkCoop)
                     {
-                        // Go to P2 character select
-                        game->characterSelection = CHARACTER_VANGUARD;  // Reset selection for P2
+                        // Go to P2 character select (local co-op only)
+                        game->characterSelection = CHARACTER_VANGUARD;
                         game->state = STATE_CHARACTER_SELECT_P2;
+                    }
+                    else if (game->isNetworkCoop)
+                    {
+                        // Network co-op: P2 auto-assigned VANGUARD, skip P2 select
+                        game->selectedCharacterP2 = CHARACTER_VANGUARD;
+                        game->state = STATE_STARTING;
+                        game->transitionTimer = 0.0f;
+                        game->fadeAlpha = 0.0f;
                     }
                     else
                     {
@@ -1028,7 +1094,7 @@ void GameUpdate(GameData *game, float dt)
             }
             if (IsKeyPressed(KEY_ESCAPE))
             {
-                game->state = STATE_MODE_SELECT;
+                game->state = game->isNetworkCoop ? STATE_NETWORK_LOBBY : STATE_MODE_SELECT;
             }
             break;
 
@@ -1204,6 +1270,13 @@ void GameUpdate(GameData *game, float dt)
 
         case STATE_PLAYING:
         {
+            // Poll network server during gameplay
+            if (game->isNetworkCoop)
+            {
+                NetworkPoll(&game->network);
+                NetworkUpdateGrace(&game->network, dt);
+            }
+
             EnemySpatialGrid enemyGrid;
             // Update impact frames (decrement each frame)
             if (game->impactFrames > 0)
@@ -1679,6 +1752,9 @@ void GameUpdate(GameData *game, float dt)
         }
 
         case STATE_PAUSED:
+            // Keep network alive during pause
+            if (game->isNetworkCoop) NetworkPoll(&game->network);
+
             if (IsKeyPressed(KEY_ESCAPE))
             {
                 MusicResume();
@@ -1686,8 +1762,13 @@ void GameUpdate(GameData *game, float dt)
             }
             if (IsKeyPressed(KEY_Q))
             {
+                if (game->isNetworkCoop)
+                {
+                    NetworkShutdown(&game->network);
+                    game->isNetworkCoop = false;
+                }
                 MusicStop();
-                IntroMusicStart();  // Restart intro music on menu
+                IntroMusicStart();
                 game->state = STATE_MENU;
             }
             break;
@@ -1736,13 +1817,27 @@ void GameUpdate(GameData *game, float dt)
             break;
 
         case STATE_GAMEOVER:
+            // Keep polling network so P2 phone stays connected for potential rematch
+            if (game->isNetworkCoop) NetworkPoll(&game->network);
+
             if (IsKeyPressed(KEY_ENTER))
             {
-                IntroMusicStart();  // Restart intro music on menu
+                // Shut down network server when returning to menu
+                if (game->isNetworkCoop)
+                {
+                    NetworkShutdown(&game->network);
+                    game->isNetworkCoop = false;
+                }
+                IntroMusicStart();
                 game->state = STATE_MENU;
             }
             if (IsKeyPressed(KEY_L))
             {
+                if (game->isNetworkCoop)
+                {
+                    NetworkShutdown(&game->network);
+                    game->isNetworkCoop = false;
+                }
                 IntroMusicStart();
                 game->state = STATE_LEADERBOARD;
             }
@@ -1954,18 +2049,18 @@ static void DrawSceneToTexture(GameData *game)
             case STATE_MODE_SELECT:
             {
                 DrawMenuStars();
-                DrawText("SELECT MODE", SCREEN_WIDTH/2 - MeasureText("SELECT MODE", 50)/2, 150, 50, NEON_CYAN);
+                DrawText("SELECT MODE", SCREEN_WIDTH/2 - MeasureText("SELECT MODE", 50)/2, 120, 50, NEON_CYAN);
 
-                // Draw mode options
+                // Draw mode options (3 options)
                 int boxWidth = 400;
-                int boxHeight = 80;
-                int startY = 280;
-                int spacing = 100;
+                int boxHeight = 70;
+                int startY = 220;
+                int spacing = 90;
 
-                const char *modes[] = { "1 PLAYER", "2 PLAYERS" };
-                const char *descs[] = { "Solo survival", "Local co-op split screen" };
+                const char *modes[] = { "1 PLAYER", "2 PLAYERS", "NETWORK CO-OP" };
+                const char *descs[] = { "Solo survival", "Local co-op split screen", "Phone as controller (LAN)" };
 
-                for (int i = 0; i < 2; i++)
+                for (int i = 0; i < 3; i++)
                 {
                     int boxX = SCREEN_WIDTH / 2 - boxWidth / 2;
                     int boxY = startY + i * spacing;
@@ -1979,13 +2074,95 @@ static void DrawSceneToTexture(GameData *game)
                                          selected ? 3.0f : 2.0f, borderColor);
 
                     Color textColor = selected ? NEON_WHITE : GRAY;
-                    DrawText(modes[i], SCREEN_WIDTH/2 - MeasureText(modes[i], 28)/2, boxY + 15, 28, textColor);
-                    DrawText(descs[i], SCREEN_WIDTH/2 - MeasureText(descs[i], 16)/2, boxY + 50, 16,
+                    DrawText(modes[i], SCREEN_WIDTH/2 - MeasureText(modes[i], 28)/2, boxY + 12, 28, textColor);
+                    DrawText(descs[i], SCREEN_WIDTH/2 - MeasureText(descs[i], 16)/2, boxY + 44, 16,
                              selected ? NEON_GREEN : (Color){ 100, 100, 100, 255 });
                 }
 
                 DrawText("W/S or Up/Down to select - ENTER to confirm - ESC to go back",
                          SCREEN_WIDTH/2 - MeasureText("W/S or Up/Down to select - ENTER to confirm - ESC to go back", 16)/2,
+                         SCREEN_HEIGHT - 60, 16, GRAY);
+                break;
+            }
+
+            case STATE_NETWORK_LOBBY:
+            {
+                DrawMenuStars();
+                DrawText("NETWORK CO-OP", SCREEN_WIDTH/2 - MeasureText("NETWORK CO-OP", 50)/2, 80, 50, NEON_CYAN);
+
+                // Connection info box
+                int infoBoxW = 500;
+                int infoBoxH = 280;
+                int infoBoxX = SCREEN_WIDTH / 2 - infoBoxW / 2;
+                int infoBoxY = 160;
+                DrawRectangle(infoBoxX, infoBoxY, infoBoxW, infoBoxH, (Color){ 20, 15, 35, 230 });
+                DrawRectangleLinesEx((Rectangle){ (float)infoBoxX, (float)infoBoxY,
+                    (float)infoBoxW, (float)infoBoxH }, 2.0f, NEON_PINK);
+
+                // URL
+                const char *urlLabel = "Open this URL on your phone:";
+                DrawText(urlLabel, SCREEN_WIDTH/2 - MeasureText(urlLabel, 18)/2, infoBoxY + 20, 18, GRAY);
+
+                char urlStr[128];
+                snprintf(urlStr, sizeof(urlStr), "http://%s:%d",
+                         game->network.ipAddress, game->network.port);
+                DrawText(urlStr, SCREEN_WIDTH/2 - MeasureText(urlStr, 28)/2, infoBoxY + 50, 28, NEON_YELLOW);
+
+                // QR code
+                if (game->network.qrGenerated)
+                {
+                    int qrSize = 120;
+                    int qrX = SCREEN_WIDTH / 2 - qrSize / 2;
+                    int qrY = infoBoxY + 90;
+                    DrawTexturePro(game->network.qrTexture,
+                        (Rectangle){ 0, 0, (float)game->network.qrTexture.width, (float)game->network.qrTexture.height },
+                        (Rectangle){ (float)qrX, (float)qrY, (float)qrSize, (float)qrSize },
+                        (Vector2){ 0, 0 }, 0.0f, WHITE);
+                }
+
+                // Show all IPs if multiple
+                if (game->network.ipCount > 1)
+                {
+                    int ipY = infoBoxY + 220;
+                    DrawText("Other IPs:", SCREEN_WIDTH/2 - MeasureText("Other IPs:", 14)/2, ipY, 14, GRAY);
+                    for (int i = 1; i < game->network.ipCount; i++)
+                    {
+                        DrawText(game->network.allIPs[i],
+                                 SCREEN_WIDTH/2 - MeasureText(game->network.allIPs[i], 14)/2,
+                                 ipY + 18 * i, 14, (Color){ 100, 100, 100, 255 });
+                    }
+                }
+
+                // P2 connection status
+                const char *p2Status;
+                Color p2Color;
+                if (NetworkIsP2Connected(&game->network))
+                {
+                    p2Status = "P2 CONNECTED!";
+                    p2Color = NEON_GREEN;
+                }
+                else if (game->network.p2State == P2_GRACE_PERIOD)
+                {
+                    p2Status = "P2 RECONNECTING...";
+                    p2Color = NEON_YELLOW;
+                }
+                else
+                {
+                    p2Status = "Waiting for P2...";
+                    p2Color = NEON_PINK;
+                }
+
+                float pulse = 0.7f + 0.3f * sinf((float)GetTime() * 3.0f);
+                Color statusColor = (Color){
+                    (unsigned char)(p2Color.r * pulse),
+                    (unsigned char)(p2Color.g * pulse),
+                    (unsigned char)(p2Color.b * pulse), 255
+                };
+                DrawText(p2Status, SCREEN_WIDTH/2 - MeasureText(p2Status, 24)/2, infoBoxY + infoBoxH + 20, 24, statusColor);
+
+                // Controls
+                DrawText("ENTER to start (P2 can join mid-game) - ESC to cancel",
+                         SCREEN_WIDTH/2 - MeasureText("ENTER to start (P2 can join mid-game) - ESC to cancel", 16)/2,
                          SCREEN_HEIGHT - 60, 16, GRAY);
                 break;
             }

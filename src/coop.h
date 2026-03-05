@@ -28,7 +28,8 @@ typedef enum InputDevice {
     INPUT_KEYBOARD_P1,      // WASD + Mouse
     INPUT_KEYBOARD_P2,      // Arrow keys + IJKL
     INPUT_GAMEPAD_0,        // First gamepad
-    INPUT_GAMEPAD_1         // Second gamepad
+    INPUT_GAMEPAD_1,        // Second gamepad
+    INPUT_NETWORK           // Phone controller via WebSocket
 } InputDevice;
 
 // Revive state for dead players
